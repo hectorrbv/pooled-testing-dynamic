@@ -1,11 +1,12 @@
-"""Notebook 31: the exact laminar rate c*(G, q) and what it changes. Same format as notebooks 29-30.
+"""Notebook 31 for the session: four short cells (the rate, how it is obtained, finite budget,
+general against laminar). The study material (rule, other q, ceiling) goes to figures for the PDF.
 
-Every number is computed here, checked with asserts, saved under results/, then written into
-markdown cells with one figure each. Run: python3 augmented/notebooks/build_31_avances.py
+Every number is computed here and checked with asserts; figures and CSVs go to results/.
+Run: python3 augmented/notebooks/build_31_avances.py
 """
 from base64 import b64encode
 from fractions import Fraction as F
-from math import log2
+from math import comb, log2
 from pathlib import Path
 import csv
 import io
@@ -25,9 +26,18 @@ sys.path.insert(0, str(ROOT))
 from augmented.tasa_laminar_bloque import rate, rate_float  # noqa: E402
 from augmented.experimento_matriz15_laminar import ExactHomogeneousLaminar, matrix15  # noqa: E402
 
-OUT = ROOT / 'results/sesion_2026-11-01/notebook_31'
+OUT = ROOT / 'results/sesion_2026-11-10/notebook_31'
 BOOK = HERE / '31_tasa_laminar.ipynb'
 OUT.mkdir(parents=True, exist_ok=True)
+NINE_EIGHTHS = 9 / 8
+_cache = {}
+
+
+def c_star(G):
+    """Exact for G <= 20, floating point above."""
+    if G not in _cache:
+        _cache[G] = float(rate(G)[0]) if G <= 20 else rate_float(G)[0]
+    return _cache[G]
 
 
 def png(fig):
@@ -53,11 +63,11 @@ def tasa():
     for G in range(1, 21):
         c, M, _, _ = rate(G)
         rows.append(dict(G=G, c=float(c), exacto=f'{c.numerator}/{c.denominator}', M=M))
-        assert M == G and c <= 2
+        assert M == G and c <= F(9, 8)
     for G in (24, 32, 48, 64, 96):
         c, M = rate_float(G)
         rows.append(dict(G=G, c=c, exacto='', M=M))
-        assert M == G and c <= 2
+        assert M == G and c <= NINE_EIGHTHS
     assert [r['exacto'] for r in rows[:4]] == ['1/2', '2/3', '9/13', '14/19']
     assert all(a['c'] < b['c'] for a, b in zip(rows, rows[1:]))
     write_csv('tasa_laminar_q05.csv', rows)
@@ -67,17 +77,30 @@ def tasa():
     xs = np.arange(1, 97)
     ax.plot(xs, np.log2(xs + 1), color=GRAY, linestyle=':', lw=1.4)
     ax.text(99, log2(97), 'techo log₂(G+1)', color=GRAY, fontsize=10, va='center')
-    ax.axhline(2, color=WARM, linestyle='--', lw=1.2)
-    ax.text(99, 2, 'potencial de Francisco: 2', color=WARM, fontsize=10, va='center')
+    ax.axhline(NINE_EIGHTHS, color=WARM, linestyle='--', lw=1.2)
+    ax.text(99, NINE_EIGHTHS + .12, 'cota del borrador: 9/8', color=WARM, fontsize=10, va='center')
     ax.plot(Gs, cs, 'o-', color=BLUE, lw=1.8, markersize=4)
-    ax.text(99, cs[-1], 'laminar exacto c*(G)', color=BLUE, fontsize=10, va='center')
+    ax.text(99, cs[-1] - .2, 'laminar c*(G)', color=BLUE, fontsize=10, va='center')
     ax.set(xlim=(0, 97), ylim=(0, 7), xticks=[1, 16, 32, 48, 64, 96], yticks=[0, 1, 2, 4, 6],
-           xlabel='G', ylabel='sanos acreditados por prueba')
+           xlabel='G (tamaño máximo de grupo)', ylabel='sanos acreditados por prueba')
     clean(ax)
     return png(fig), rows
 
 
-# ------------------------------------------------------------------ 2. second way
+# ------------------------------------------------------------------ 2. the C.1 table of the draft
+def tabla_c1():
+    def C(a, b):
+        return comb(a, b) if 0 <= b <= a else 0
+
+    def D(m, r, k):
+        return (F(4 * r * (m - r), m * (m - 1)) - k * F(C(r, k), C(m, k))
+                - (m - k) * F(C(r, m - k), C(m, m - k)))
+    table = {m: max(D(m, r, k) for r in range(1, m) for k in range(1, m)) for m in range(2, 9)}
+    assert table == {2: 1, 3: 1, 4: 1, 5: 1, 6: F(16, 15), 7: F(37, 35), 8: F(15, 14)}
+    return table
+
+
+# ------------------------------------------------------------------ 3. finite budget
 def segunda_via():
     rows = []
     for G in (2, 3, 4):
@@ -100,14 +123,60 @@ def segunda_via():
     return png(fig), rows
 
 
-# ------------------------------------------------------------------ 3. the rule
+# ------------------------------------------------------------------ 4. general against laminar
+def general():
+    def identifies(pools, n):
+        z = np.arange(1 << n, dtype=np.uint32)
+        sig = np.stack([np.bitwise_count(z & np.uint32(p)) for p in pools], axis=1)
+        return len(np.unique(sig, axis=0)) == (1 << n)
+    m15 = [sum(int(b) << i for i, b in enumerate(row)) for row in matrix15()]
+    det4 = [0b0111, 0b1011, 0b1101]
+    assert identifies(m15, 15) and identifies(det4, 4)
+    verified = [dict(diseno='detector de 4 (Lindström k=2)', n=4, B=3, G=3),
+                dict(diseno='Söderberg–Shapiro', n=15, B=9, G=7)]
+    # Lindström family, eq. (32) of the draft: B_k = 2^k - 1 tests identify n_k = k 2^(k-1) people;
+    # every pool has at most n_k people, so G = n_k is enough (a conservative choice).
+    lind = [dict(diseno=f'Lindström k={k}', n=k * 2 ** (k - 1), B=2 ** k - 1, G=k * 2 ** (k - 1)) for k in (3, 4, 5)]
+    rows = verified + lind
+    for r in rows:
+        r['general'] = r['n'] / (2 * r['B'])
+        r['laminar'] = c_star(r['G'])
+        r['razon'] = r['general'] / r['laminar']
+    ratios = [r['razon'] for r in lind]
+    assert ratios[0] > 1 and all(a < b for a, b in zip(ratios, ratios[1:]))
+    write_csv('general_vs_laminar.csv', rows)
+    fig, ax = plt.subplots(figsize=(7.4, 3.6))
+    fig.subplots_adjust(left=.1, right=.82, bottom=.17, top=.95)
+    Gs = list(range(2, 21)) + [24, 32, 48, 64, 80]
+    ax.plot(Gs, [c_star(G) for G in Gs], '-', color=BLUE, lw=1.8)
+    ax.text(88, c_star(80), 'laminar c*(G)', color=BLUE, fontsize=10, va='center')
+    for r in verified:
+        ax.plot(r['G'], r['general'], 's', color=WARM, markersize=7)
+    for r in lind:
+        ax.plot(r['G'], r['general'], 's', color=WARM, markersize=7, markerfacecolor='white', markeredgewidth=1.6)
+        offset = (-44, -3) if r['G'] == 80 else (8, -3)
+        ax.annotate(f"×{r['razon']:.2f}", (r['G'], r['general']), textcoords='offset points', xytext=offset,
+                    fontsize=10, color=WARM)
+    ax.annotate('Söderberg–Shapiro', (7, verified[1]['general']), textcoords='offset points', xytext=(-30, 10),
+                fontsize=9, color=WARM)
+    ax.annotate('detector de 4', (3, verified[0]['general']), textcoords='offset points', xytext=(-10, -16),
+                fontsize=9, color=WARM)
+    ax.text(88, .58, 'general\n(lleno: verificado;\nhueco: Lindström (32))', color=WARM, fontsize=9, va='center')
+    ax.set_xscale('log', base=2)
+    ax.set(xlim=(1.8, 85), ylim=(.4, 1.45), xticks=[2, 4, 8, 16, 32, 64], xticklabels=[2, 4, 8, 16, 32, 64],
+           yticks=[.5, .75, 1, 1.25], xlabel='G (tamaño máximo de grupo)', ylabel='sanos acreditados por prueba')
+    clean(ax)
+    return png(fig), rows
+
+
+# ------------------------------------------------------------------ study figures (PDF only)
 def regla(G=8):
     _, _, rule, _ = rate(G)
     for m in range(2, G + 1):
         for r in range(1, m):
             k = rule[m, r]
-            assert (k is None) == (2 * r > m), (m, r, k)        # abandon iff more than half infected
-            assert k is None or k <= (m + 1) // 2                 # tested part is at most about half
+            assert (k is None) == (2 * r > m), (m, r, k)
+            assert k is None or k <= (m + 1) // 2
     fig, ax = plt.subplots(figsize=(6.4, 3.6))
     fig.subplots_adjust(left=.12, right=.98, bottom=.15, top=.95)
     for m in range(2, G + 1):
@@ -122,59 +191,11 @@ def regla(G=8):
     return png(fig)
 
 
-# ------------------------------------------------------------------ 4. general against laminar
-def general():
-    def identifies(pools, n):
-        z = np.arange(1 << n, dtype=np.uint32)
-        sig = np.stack([np.bitwise_count(z & np.uint32(p)) for p in pools], axis=1)
-        return len(np.unique(sig, axis=0)) == (1 << n)
-    m15 = [sum(int(b) << i for i, b in enumerate(row)) for row in matrix15()]
-    det4 = [0b0111, 0b1011, 0b1101]
-    assert identifies(m15, 15) and identifies(det4, 4)
-    points = [dict(diseno='detector de 4', G=3, n=4, B=3, por_prueba=4 / 2 / 3),
-              dict(diseno='Söderberg–Shapiro', G=7, n=15, B=9, por_prueba=15 / 2 / 9)]
-    for pt in points:
-        pt['c'] = float(rate(pt['G'])[0])
-    # loop 1 design against the exact laminar optimum at the same (n, B, G)
-    rows = list(csv.DictReader((ROOT / 'augmented/autoresearch_logg/results_logg.tsv').open(), delimiter='\t'))
-    best = max((r for r in rows if r['status'] == 'ok'), key=lambda r: float(r['score']))
-    loop = F(best['value_n16_B4_G8'])
-    lam16 = ExactHomogeneousLaminar(8).value(16, 4)
-    assert lam16 < loop
-    write_csv('general_vs_laminar.csv', points + [dict(diseno='loop 1, n=16 B=4', G=8, n=16, B=4,
-                                                         por_prueba=float(loop) / 4, c=float(lam16) / 4)])
-    fig, ax = plt.subplots(figsize=(7.4, 3.4))
-    fig.subplots_adjust(left=.1, right=.8, bottom=.18, top=.95)
-    Gs = np.arange(1, 21); cs = [float(rate(G)[0]) for G in Gs]
-    ax.plot(Gs, cs, '-', color=BLUE, lw=1.8)
-    ax.text(20.4, cs[-1], 'laminar c*(G)', color=BLUE, fontsize=10, va='center')
-    ax.plot(Gs, np.log2(Gs) / 4, color=GRAY, linestyle=':', lw=1.3)
-    ax.text(20.4, log2(20) / 4, 'Lindström, asintótico\n(por cotejar)', color=GRAY, fontsize=9, va='center')
-    for pt in points:
-        ax.plot(pt['G'], pt['por_prueba'], 's', color=WARM, markersize=7)
-        offset = (8, -14) if pt['G'] == 3 else (7, 6)
-        ax.annotate(pt['diseno'], (pt['G'], pt['por_prueba']), textcoords='offset points', xytext=offset,
-                    fontsize=9, color=WARM)
-    ax.set(xlim=(0, 20.2), ylim=(0, 1.2), xticks=[1, 4, 8, 12, 16, 20], yticks=[0, .5, 1],
-           xlabel='G', ylabel='sanos acreditados por prueba')
-    clean(ax)
-    return png(fig), points, float(loop), float(lam16)
-
-
-# ------------------------------------------------------------------ 5. other q
 def otros_q():
     qs = (.3, .5, .7, .9)
     rows = [dict(q=q, G=G, c=rate_float(G, q)[0]) for q in qs for G in range(1, 17)]
     assert rate(8, F(9, 10))[0] > 2
     write_csv('tasa_laminar_por_q.csv', rows)
-    grid = np.round(np.arange(.05, .96, .05), 2)
-    bound = []
-    for q in grid:
-        c = rate_float(8, float(q))[0]
-        bound.append(min(8, log2(9) / log2(1 / q)) / c)
-    q_max = float(grid[int(np.argmax(bound))])
-    q9_48 = rate_float(48, .9)[0]
-    assert q9_48 > next(r['c'] for r in rows if r['q'] == .9 and r['G'] == 16)
     fig, ax = plt.subplots(figsize=(7.4, 3.4))
     fig.subplots_adjust(left=.1, right=.86, bottom=.18, top=.95)
     for q, color in zip(qs, (GRAY, BLUE, INK, WARM)):
@@ -184,30 +205,22 @@ def otros_q():
     ax.set(xlim=(0, 16.2), ylim=(0, 5.5), xticks=[1, 4, 8, 12, 16], yticks=[0, 1, 2, 3, 4, 5],
            xlabel='G', ylabel='laminar c*(G, q) por prueba')
     clean(ax)
-    return png(fig), rows, q_max, q9_48
-
-
-def techo():
-    rows = list(csv.DictReader((ROOT / 'results/sesion_2026-10-26/notebook_30/lema_informacion_malla.csv').open()))
-    assert all(float(r['despejados']) <= float(r['log2K']) + 1e-12 for r in rows)
-    return len(rows), min(float(r['log2K']) - float(r['despejados']) for r in rows)
+    return png(fig)
 
 
 def build():
     t0 = time.time()
     images = {}
     images['tasa'], tasa_rows = tasa()
+    tabla_c1()
     images['segunda_via'], sv_rows = segunda_via()
-    images['regla'] = regla()
-    images['general'], points, loop, lam16 = general()
-    images['otros_q'], q_rows, q_max, q9_48 = otros_q()
-    n_cells, gap = techo()
-    for name, content in images.items():
+    images['general'], gen_rows = general()
+    study = {'regla': regla(), 'otros_q': otros_q()}
+    for name, content in {**images, **study}.items():
         (OUT / f'{name}.png').write_bytes(content)
-    by_G = {r['G']: r for r in tasa_rows}
-    ss = next(p for p in points if p['G'] == 7)
-    q9 = next(r for r in q_rows if r['q'] == .9 and r['G'] == 16)['c']
-    q5 = next(r for r in q_rows if r['q'] == .5 and r['G'] == 16)['c']
+    by_G = {r['G']: r['c'] for r in tasa_rows}
+    k = {r['diseno']: r for r in gen_rows}
+    ss = k['Söderberg–Shapiro']
 
     def cell(key, source, *figures):
         c = nb.v4.new_markdown_cell(source.strip(), id=key)
@@ -215,53 +228,37 @@ def build():
         return c
 
     cells = [cell('p31-tasa', rf'''
-## 1. La tasa laminar exacta
+## 1. La mejor constante laminar, para cada $G$
 
-$q=1/2$, $u=1$, población grande.
+$q=1/2$, $u=1$, muchas pruebas y mucha gente.
 
-![Sanos acreditados por prueba: el óptimo laminar crece despacio con G, muy por debajo del techo de información y de la cota 2 del potencial.](attachment:tasa.png)
+![Sanos acreditados por prueba: la constante laminar crece despacio, siempre bajo 9/8; el techo de información crece como log G.](attachment:tasa.png)
 
-$c^*(G)$ es el mejor cociente $\mathbb E[\text{{acreditados}}]/\mathbb E[\text{{pruebas}}]$ de una estrategia que trabaja un solo bloque. Con $n\ge BG$, $V_{{\rm lam}}\le c^*(G)\,B$ y $V_{{\rm lam}}/B\to c^*(G)$. Vale $1/2,\ 2/3,\ 9/13,\ 14/19$ y llega a {by_G[96]['c']:.3f} en $G=96$. El potencial de Francisco da 2; el techo, $\log_2(G+1)$.
+Ninguna política laminar acredita más de $c^*(G)$ sanos por prueba, y repetir el mejor bloque lo alcanza. Vale $2/3$ en $G=2$, {by_G[8]:.2f} en $G=8$ y {by_G[96]:.2f} en $G=96$: siempre bajo el $9/8$ del borrador.
 ''', 'tasa'),
+             cell('p31-potencial', r'''
+## 2. Cómo se obtiene
+
+Es el argumento de C.1 con otro potencial. En lugar de $(m-2r)^2/m$ se usa $W(m,r)$: lo que vale seguir explorando el átomo si cada prueba cuesta $c^*$. Cada prueba sube $\sum W$ a lo sumo $c^*$, así que $V_{\rm lam}\le c^*(G)\,B$.
+
+La tabla de C.1 ($1,1,1,1,\tfrac{16}{15},\tfrac{37}{35},\tfrac{15}{14}$) se reproduce exacta.
+'''),
              cell('p31-segunda-via', rf'''
-## 2. El óptimo laminar exacto se acerca a $c^*(G)$
+## 3. Con pocas pruebas se obtiene algo menos
 
-{len(sv_rows)} casos exactos, $G\in\{{2,3,4\}}$, $B\le12$, $n=BG$.
+{len(sv_rows)} óptimos laminares exactos, $G\le4$, $B\le12$.
 
-![Óptimo laminar exacto entre B, contra B: sube hacia c*(G) y nunca la cruza.](attachment:segunda_via.png)
+![Óptimo laminar exacto entre B: sube hacia c*(G) y nunca la cruza.](attachment:segunda_via.png)
 
-Ningún caso supera $c^*(G)\,B$. Con $G=2$ y $B=12$ el óptimo vale {sv_rows[5]['por_prueba']:.3f} por prueba, contra $2/3$.
+Ninguno pasa de $c^*(G)\,B$. Con $G=2$ y $B=12$ el óptimo da {sv_rows[5]['por_prueba']:.3f} por prueba, contra $2/3$.
 ''', 'segunda_via'),
-             cell('p31-regla', r'''
-## 3. La regla óptima
-
-$G=8$. Cada casilla dice cuántas personas del átomo se prueban.
-
-![Regla óptima para G=8: si el átomo tiene a lo sumo la mitad infectada se prueba una parte de alrededor de la mitad; si tiene más, se abandona.](attachment:regla.png)
-
-Abrir el grupo más grande posible. Si un átomo tiene más de la mitad infectada, abandonarlo; si no, probar una parte de él, de alrededor de la mitad en átomos chicos. Es una regla de cociente, como la que pidió Francisco el 22 de septiembre, y es óptima con $q$ homogéneo y población grande.
-''', 'regla'),
              cell('p31-general', rf'''
-## 4. General contra laminar, por prueba
+## 4. La ventaja del general crece con $G$
 
-![Tasa laminar c*(G) contra dos diseños generales verificados; la curva punteada es la tasa asintótica de Lindström.](attachment:general.png)
+![Sanos por prueba del general (cuadros) contra la constante laminar (curva); los números indican cuántas veces gana el general.](attachment:general.png)
 
-Söderberg–Shapiro acredita {ss['por_prueba']:.3f} por prueba con $G=7$; el laminar, {ss['c']:.3f}. El detector de 4 no le gana al laminar. El diseño del loop 1 ($n=16$, $B=4$, $G=8$) acredita {loop:.3f} contra el óptimo laminar exacto {lam16:.3f}. Si la tasa de Lindström valiera ya en $G\approx10$, la separación empezaría ahí.
-''', 'general'),
-             cell('p31-otros-q', rf'''
-## 5. Otros $q$
-
-![Tasa laminar contra G para cuatro valores de q: el nivel cambia mucho con q, pero en todos la curva se aplana.](attachment:otros_q.png)
-
-Con $q=0.9$ la tasa laminar vale {q9:.2f} por prueba en $G=16$ y {q9_48:.2f} en $G=48$; con $q=1/2$, {q5:.2f} en $G=16$. En todos los $q$ la curva se aplana; lo que cambia es el nivel. La cota del precio por información alcanza su máximo en $q\approx{q_max:.2f}$, donde el techo cambia de régimen: no decide si $q=1/2$ es el peor caso.
-''', 'otros_q'),
-             cell('p31-techo', rf'''
-## 6. El techo sin el $+1$
-
-Hoja por hoja, $m(h)\le\log_2(1/P(h))$. Al promediar, $\mathbb E[m]\le H(\text{{historial}})\le\log_2K\le B\log_2(G+1)$. Con $q$ general: $\mathbb E[m]\le B\log_2(G+1)/\log_2(1/q)$ y $\le BG$.
-
-En las {n_cells} celdas de la malla, los despejados quedan bajo $\log_2K$ con margen mínimo {gap:.2f}. Derivación por validar con A.
-''')]
+Con la familia de Lindström de la ecuación (32) y grupos de hasta $n_k$ personas, el general acredita {k['Lindström k=3']['razon']:.2f}, {k['Lindström k=4']['razon']:.2f} y {k['Lindström k=5']['razon']:.2f} veces lo que acredita laminar con $k=3,4,5$. Söderberg–Shapiro ya gana con $G=7$: {ss['general']:.3f} contra {ss['laminar']:.3f}.
+''', 'general')]
     book = nb.v4.new_notebook(cells=cells)
     book.metadata.update(language_info={'name': 'python'}, generator='build_31_avances.py')
     nb.validate(book)
